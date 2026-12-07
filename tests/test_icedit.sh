@@ -8,8 +8,15 @@ cd "$PROJECT_DIR"
 
 PASS=0
 FAIL=0
-ICON="/tmp/test_cli_icon.icon"
-SVG="/tmp/simple.svg"
+# A private folder for this run, not fixed names in /tmp that another account could plant.
+WORK_DIR="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/test_icedit.XXXXXX")"
+if [ -z "$WORK_DIR" ] || [ ! -d "$WORK_DIR" ]; then
+    echo "cannot create a temporary folder" >&2
+    exit 1
+fi
+ICON="$WORK_DIR/test_cli_icon.icon"
+SVG="$WORK_DIR/simple.svg"
+OUT="$WORK_DIR/test_icedit_out.txt"
 
 # --- Helpers ---
 
@@ -39,12 +46,12 @@ run_test() {
     local desc="$1"
     shift
     echo -n "  $desc... "
-    if "$@" > /tmp/test_icedit_out.txt 2>&1; then
+    if "$@" > "$OUT" 2>&1; then
         echo "ok"
         PASS=$((PASS + 1))
     else
         echo "FAIL"
-        cat /tmp/test_icedit_out.txt
+        cat "$OUT"
         FAIL=$((FAIL + 1))
     fi
 }
@@ -189,18 +196,15 @@ echo "Export:"
 ICTOOL="$(find_ictool)"
 if [ -n "$ICTOOL" ]; then
     reset_icon
-    rm -f /tmp/test_cli_icon.png
-    run_test "export with ictool" "$ICTOOL" "$ICON" --export-image --output-file /tmp/test_cli_icon.png --platform macOS --rendition Default --width 1024 --height 1024 --scale 1
-    assert_file_exists "exported PNG" /tmp/test_cli_icon.png
-    rm -f /tmp/test_cli_icon.png
+    run_test "export with ictool" "$ICTOOL" "$ICON" --export-image --output-file "$WORK_DIR/test_cli_icon.png" --platform macOS --rendition Default --width 1024 --height 1024 --scale 1
+    assert_file_exists "exported PNG" "$WORK_DIR/test_cli_icon.png"
 else
     echo "  (Icon Composer not available, skipping)"
 fi
 
 # --- Cleanup & Summary ---
 
-rm -rf "$ICON"
-rm -f /tmp/test_icedit_out.txt
+rm -rf "$WORK_DIR"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

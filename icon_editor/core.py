@@ -568,7 +568,7 @@ class IconEditor:
         """Return (width, height) of a raster image using sips."""
         try:
             result = subprocess.run(
-                ["sips", "-g", "pixelWidth", "-g", "pixelHeight", image_path],
+                ["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", os.path.abspath(image_path)],
                 capture_output=True, text=True,
             )
             if result.returncode == 0:
@@ -720,7 +720,7 @@ class IconEditor:
             asset_name = f"{layer_name}.png"
             asset_path = os.path.join(self.assets_dir, asset_name)
             result = subprocess.run(
-                ["sips", "-s", "format", "png", image_path, "--out", asset_path],
+                ["/usr/bin/sips", "-s", "format", "png", os.path.abspath(image_path), "--out", os.path.abspath(asset_path)],
                 capture_output=True, text=True,
             )
             if result.returncode != 0:

@@ -62,19 +62,17 @@ def run_ictool(icon_path, output_png):
 
 def basic_tests():
     """Perform basic correctness test: create icon, optionally test with ictool."""
-    svg_path = "/tmp/simple.svg"
-    if not os.path.exists(svg_path):
-        svg_content = """<svg xmlns="http://www.w3.org/2000/svg"><path d="M50 10 A40 40 0 1 1 50 90 A40 40 0 1 1 50 10"/></svg>"""
-        with open(svg_path, "w") as f:
-            f.write(svg_content)
-        print(f"Created {svg_path}")
-
+    # A private folder, not a fixed name in /tmp that another account could have planted.
     temp_dir = tempfile.mkdtemp()
+    svg_path = os.path.join(temp_dir, "simple.svg")
+    svg_content = """<svg xmlns="http://www.w3.org/2000/svg"><path d="M50 10 A40 40 0 1 1 50 90 A40 40 0 1 1 50 10"/></svg>"""
+    with open(svg_path, "w") as f:
+        f.write(svg_content)
     icon_path = os.path.join(temp_dir, "basic_tests.icon")
 
     try:
         icon = IconEditor.create_new(icon_path, "blue")
-        icon.add_svg_layer("/tmp/simple.svg", "shape", "orange")
+        icon.add_svg_layer(svg_path, "shape", "orange")
         icon.scale_shift_layer("shape", 0.8, 50, 50)
         print("resolve_color('orange'):", repr(resolve_color("orange")))
         icon.change_translucency(1, 0.1)
