@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 
+import errno
 import json
 import logging
+import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -449,8 +453,10 @@ def _hue_to_rgb(p: float, q: float, t: float) -> float:
 
 
 def _validate_scale(scale: float) -> float:
-    if scale <= 0:
-        raise ValueError(f"Scale must be positive, got {scale}")
+    # NaN compares false with everything, so "scale <= 0" alone lets it through,
+    # and json.dump would then write a NaN that Icon Composer cannot read.
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError(f"Scale must be a positive finite number, got {scale}")
     return scale
 
 
@@ -538,7 +544,9 @@ class IconEditor:
             h = root.get("height", "")
             if w and h:
                 try:
-                    return (float(w.replace("px", "")), float(h.replace("px", "")))
+                    size = (float(w.replace("px", "")), float(h.replace("px", "")))
+                    if all(math.isfinite(v) for v in size):
+                        return size
                 except ValueError:
                     pass
             vb = root.get("viewBox", "")
@@ -546,11 +554,13 @@ class IconEditor:
                 parts = vb.replace(",", " ").split()
                 if len(parts) == 4:
                     try:
-                        return (float(parts[2]), float(parts[3]))
+                        size = (float(parts[2]), float(parts[3]))
+                        if all(math.isfinite(v) for v in size):
+                            return size
                     except ValueError:
                         pass
-        except ET.ParseError:
-            pass
+        except (ET.ParseError, OSError, ValueError):
+            pass  # size unknown: the caller falls back to the default scale
         return (0, 0)
 
     @staticmethod
@@ -577,9 +587,12 @@ class IconEditor:
     def _compute_auto_scale(cls, width: float, height: float) -> float:
         """Compute scale factor so longest dimension maps to AUTO_SCALE_TARGET."""
         longest = max(width, height)
-        if longest <= 0:
+        if not math.isfinite(longest) or longest <= 0:
             return cls.AUTO_SCALE_TARGET / 1024.0
-        return cls.AUTO_SCALE_TARGET / longest
+        # Bounded so a hostile or broken size (1e-300 wide) cannot produce a
+        # scale that overflows or that Icon Composer cannot use. The bounds are
+        # far outside real icons: a 1-pixel SVG gives 768, a 768000-pixel one 0.001.
+        return min(max(cls.AUTO_SCALE_TARGET / longest, 0.001), 1000.0)
 
     def _unique_layer_name(self, base_name: str, asset_ext: str = "") -> str:
         """Return a layer name unique across all groups and asset files.
@@ -632,18 +645,18 @@ class IconEditor:
         else:
             layer_name = self._unique_layer_name(layer_name, ".svg")
 
+        if auto_scale:
+            w, h = self._get_svg_dimensions(svg_path)
+            scale = self._compute_auto_scale(w, h)
+        else:
+            scale = 1.0
+
         asset_name = f"{layer_name}.svg"
         asset_path = os.path.join(self.assets_dir, asset_name)
         shutil.copy(svg_path, asset_path)
 
         if not self.icon_data["groups"]:
             self.icon_data["groups"].append({"layers": []})
-
-        if auto_scale:
-            w, h = self._get_svg_dimensions(svg_path)
-            scale = self._compute_auto_scale(w, h)
-        else:
-            scale = 1.0
 
         layer: Dict[str, Any] = {
             "name": layer_name,
@@ -986,8 +999,7 @@ class IconEditor:
 
     def scale_shift_group(self, group: Union[int, str], scale: float, shift_x: int, shift_y: int):
         """Set position (scale + translation) on a group via position-specializations."""
-        if scale <= 0:
-            raise ValueError(f"Scale must be positive, got {scale}")
+        _validate_scale(scale)
         target = self._get_group(group)
         if target is not None:
             pos_value = {
@@ -1110,9 +1122,37 @@ class IconEditor:
         self.save()
 
     def save(self) -> None:
-        if self.icon_json_path:
-            with open(self.icon_json_path, "w") as f:
-                json.dump(self.icon_data, f, indent=2)
+        """Write icon.json through a temporary file in the bundle and an atomic
+        rename, so a failure part way (a value json cannot write, a full disk)
+        leaves the previous icon.json whole, and a symbolic link at icon.json is
+        replaced by a file instead of written through. The old file's mode is kept."""
+        if not self.icon_json_path:
+            return
+        # Serialized first: a NaN or infinity fails here, before anything is touched.
+        text = json.dumps(self.icon_data, indent=2, allow_nan=False)
+        directory = os.path.dirname(self.icon_json_path) or "."
+        try:
+            mode = stat.S_IMODE(os.stat(self.icon_json_path).st_mode)
+            # A rename would replace a read-only icon.json; the old in-place
+            # write refused it, and a locked file should stay locked.
+            if not os.access(self.icon_json_path, os.W_OK):
+                raise PermissionError(errno.EACCES, "icon.json is not writable", self.icon_json_path)
+        except FileNotFoundError:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        fd, tmp_path = tempfile.mkstemp(prefix=".icon.json.", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            os.chmod(tmp_path, mode)
+            os.replace(tmp_path, self.icon_json_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
 
     def set_supported_platforms(
         self, squares: str, circles: Optional[str] = None

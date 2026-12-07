@@ -942,5 +942,86 @@ class TestHostileBundle(unittest.TestCase):
         self.assertEqual(len(loaded.get_layers()), 1)
 
 
+class TestSafeSave(unittest.TestCase):
+    """Non-finite numbers are refused, and icon.json is replaced atomically."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+        self.icon_path = os.path.join(self.temp_dir, "safe.icon")
+        self.svg_path = os.path.join(self.temp_dir, "shape.svg")
+        with open(self.svg_path, "w") as f:
+            f.write('<svg xmlns="http://www.w3.org/2000/svg" width="nan" height="nan"/>')
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir)
+
+    def test_nan_and_infinite_scales_are_refused(self):
+        icon = IconEditor.create_new(self.icon_path, "blue")
+        icon.add_svg_layer(self.svg_path, "shape")
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                icon.scale_shift_layer("shape", bad, 0, 0)
+            with self.assertRaises(ValueError):
+                icon.scale_shift_group(1, bad, 0, 0)
+        with open(os.path.join(self.icon_path, "icon.json")) as f:
+            json.load(f, parse_constant=lambda c: self.fail(f"{c} in icon.json"))
+
+    def test_nan_svg_size_falls_back_to_default_scale(self):
+        icon = IconEditor.create_new(self.icon_path, "blue")
+        icon.add_svg_layer(self.svg_path, "shape", auto_scale=True)
+        scale = icon.get_layers()[0]["position"]["scale"]
+        self.assertEqual(scale, IconEditor.AUTO_SCALE_TARGET / 1024.0)
+
+    def test_auto_scale_is_bounded(self):
+        self.assertEqual(IconEditor._compute_auto_scale(1e-300, 1e-300), 1000.0)
+        self.assertEqual(IconEditor._compute_auto_scale(1e300, 1), 0.001)
+        self.assertEqual(IconEditor._compute_auto_scale(24, 24), 32.0)
+
+    def test_failed_save_keeps_previous_file(self):
+        icon = IconEditor.create_new(self.icon_path, "blue")
+        json_path = os.path.join(self.icon_path, "icon.json")
+        with open(json_path) as f:
+            before = f.read()
+        icon.icon_data["groups"].append({"layers": [], "bad": float("nan")})
+        with self.assertRaises(ValueError):
+            icon.save()
+        with open(json_path) as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual([n for n in os.listdir(self.icon_path) if n.endswith(".tmp")], [])
+
+    def test_read_only_icon_json_is_not_replaced(self):
+        icon = IconEditor.create_new(self.icon_path, "blue")
+        json_path = os.path.join(self.icon_path, "icon.json")
+        with open(json_path) as f:
+            before = f.read()
+        os.chmod(json_path, 0o444)
+        try:
+            icon.icon_data["groups"].append({"layers": []})
+            with self.assertRaises(PermissionError):
+                icon.save()
+            with open(json_path) as f:
+                self.assertEqual(f.read(), before)
+        finally:
+            os.chmod(json_path, 0o644)
+
+    def test_save_keeps_mode_and_replaces_a_link(self):
+        icon = IconEditor.create_new(self.icon_path, "blue")
+        json_path = os.path.join(self.icon_path, "icon.json")
+        # Not 0o600: that is mkstemp's own mode, so it would pass without the chmod.
+        os.chmod(json_path, 0o640)
+        icon.save()
+        self.assertEqual(os.stat(json_path).st_mode & 0o777, 0o640)
+
+        target = os.path.join(self.temp_dir, "elsewhere.json")
+        with open(target, "w") as f:
+            f.write("keep me")
+        os.remove(json_path)
+        os.symlink(target, json_path)
+        icon.save()
+        self.assertFalse(os.path.islink(json_path))
+        with open(target) as f:
+            self.assertEqual(f.read(), "keep me")
+
+
 if __name__ == "__main__":
     unittest.main()
