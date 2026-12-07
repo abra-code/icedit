@@ -854,5 +854,93 @@ class TestIconEditorIntegration(unittest.TestCase):
         self.assertEqual(groups[0]["shadow"]["kind"], "neutral")
 
 
+class TestHostileBundle(unittest.TestCase):
+    """A bundle may come from someone else: removing a layer must never delete
+    a file outside the bundle's Assets/ folder."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+        self.outside = os.path.join(self.temp_dir, "outside.txt")
+        with open(self.outside, "w") as f:
+            f.write("keep me")
+        self.icon_path = os.path.join(self.temp_dir, "hostile.icon")
+        os.makedirs(os.path.join(self.icon_path, "Assets"))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir)
+
+    def _write_bundle(self, image_names):
+        layers = [
+            {"name": f"layer{i}", "image-name": name}
+            for i, name in enumerate(image_names, start=1)
+        ]
+        with open(os.path.join(self.icon_path, "icon.json"), "w") as f:
+            json.dump({"groups": [{"layers": layers}]}, f)
+
+    def _remove_first(self):
+        icon = IconEditor.load(self.icon_path)
+        icon.remove_layer(1)
+        return IconEditor.load(self.icon_path)
+
+    def test_absolute_image_name_keeps_outside_file(self):
+        self._write_bundle([self.outside])
+        loaded = self._remove_first()
+        self.assertTrue(os.path.exists(self.outside))
+        self.assertEqual(loaded.get_layers(), [])
+
+    def test_dotdot_image_name_keeps_outside_file(self):
+        self._write_bundle(["../../outside.txt"])
+        loaded = self._remove_first()
+        self.assertTrue(os.path.exists(self.outside))
+        self.assertEqual(loaded.get_layers(), [])
+
+    def test_non_string_image_name(self):
+        self._write_bundle([["outside.txt"]])
+        loaded = self._remove_first()
+        self.assertTrue(os.path.exists(self.outside))
+        self.assertEqual(loaded.get_layers(), [])
+
+    def test_linked_assets_folder_keeps_target_file(self):
+        target_dir = os.path.join(self.temp_dir, "elsewhere")
+        os.makedirs(target_dir)
+        victim = os.path.join(target_dir, "victim.svg")
+        with open(victim, "w") as f:
+            f.write("<svg/>")
+        shutil.rmtree(os.path.join(self.icon_path, "Assets"))
+        os.symlink(target_dir, os.path.join(self.icon_path, "Assets"))
+        self._write_bundle(["victim.svg"])
+        loaded = self._remove_first()
+        self.assertTrue(os.path.exists(victim))
+        self.assertEqual(loaded.get_layers(), [])
+
+    def test_plain_name_still_deletes_asset(self):
+        asset = os.path.join(self.icon_path, "Assets", "a.svg")
+        with open(asset, "w") as f:
+            f.write("<svg/>")
+        self._write_bundle(["a.svg"])
+        self._remove_first()
+        self.assertFalse(os.path.exists(asset))
+
+    def test_shared_asset_kept_while_used(self):
+        asset = os.path.join(self.icon_path, "Assets", "a.svg")
+        with open(asset, "w") as f:
+            f.write("<svg/>")
+        self._write_bundle(["a.svg", "a.svg"])
+        loaded = self._remove_first()
+        self.assertTrue(os.path.exists(asset))
+        self.assertEqual(len(loaded.get_layers()), 1)
+
+    def test_shared_asset_kept_when_name_differs_only_in_case(self):
+        asset = os.path.join(self.icon_path, "Assets", "a.svg")
+        with open(asset, "w") as f:
+            f.write("<svg/>")
+        if not os.path.exists(os.path.join(self.icon_path, "Assets", "A.svg")):
+            self.skipTest("case-sensitive file system")
+        self._write_bundle(["a.svg", "A.svg"])
+        loaded = self._remove_first()
+        self.assertTrue(os.path.exists(asset))
+        self.assertEqual(len(loaded.get_layers()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

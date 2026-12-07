@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -1030,6 +1031,48 @@ class IconEditor:
             return target.get("layers", [])
         return []
 
+    @staticmethod
+    def _is_plain_asset_name(name: Any) -> bool:
+        """True when name can only mean a file directly inside Assets/:
+        a non-empty string that is not '.' or '..' and has no '/' or NUL."""
+        return (
+            isinstance(name, str)
+            and name not in ("", ".", "..")
+            and "/" not in name
+            and "\0" not in name
+        )
+
+    def _asset_path_for(self, image_name: Any) -> Optional[str]:
+        """Path of Assets/<image_name> in this bundle, or None when image_name is
+        not a plain file name or Assets is a symbolic link. A bundle may come from
+        someone else, so its image-name must never lead outside Assets/."""
+        if not self.icon_json_path or not self._is_plain_asset_name(image_name):
+            return None
+        assets_dir = os.path.join(os.path.dirname(self.icon_json_path), "Assets")
+        if os.path.islink(assets_dir):
+            return None
+        return os.path.join(assets_dir, image_name)
+
+    def _asset_in_use(self, asset_path: str, except_layer: Dict[str, Any]) -> bool:
+        """True when another layer's image-name names the same file as asset_path.
+        Compared through the file system, since macOS volumes usually ignore case
+        and Unicode normalization ("a.svg" and "A.svg" are one file)."""
+        for group in self.icon_data.get("groups", []):
+            for layer in group.get("layers", []):
+                if layer is except_layer:
+                    continue
+                other_path = self._asset_path_for(layer.get("image-name"))
+                if other_path is None:
+                    continue
+                if other_path == asset_path:
+                    return True
+                try:
+                    if os.path.samefile(other_path, asset_path):
+                        return True
+                except OSError:
+                    pass  # either file is missing: they cannot be the same file
+        return False
+
     def remove_layer(self, layer_ref: Union[int, str], group: Union[int, str] = 1):
         target_group = self._get_group(group)
         if target_group is None:
@@ -1038,12 +1081,19 @@ class IconEditor:
         if layer is None:
             return
         image_name = layer.get("image-name")
-        if image_name and self.icon_json_path:
-            asset_path = os.path.join(
-                os.path.dirname(self.icon_json_path), "Assets", image_name
-            )
-            if os.path.isfile(asset_path):
-                os.remove(asset_path)
+        if image_name:
+            asset_path = self._asset_path_for(image_name)
+            if asset_path is None:
+                print(
+                    f"Warning: not deleting the asset of layer '{layer.get('name')}': "
+                    f"image-name {image_name!r} is not a plain file name in Assets/, "
+                    "or Assets is a link; the layer is still removed",
+                    file=sys.stderr,
+                )
+            elif self._asset_in_use(asset_path, layer):
+                pass  # another layer still draws this file
+            elif os.path.isfile(asset_path):
+                os.remove(asset_path)  # a link here removes only the link
         target_group["layers"] = [l for l in target_group["layers"] if l is not layer]
         self.save()
 
