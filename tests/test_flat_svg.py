@@ -189,17 +189,33 @@ class TestPaint(FlatIconCase):
                 self.assertEqual([g.get("opacity") for g in self.root.iter(SVG + "g") if g.get("opacity")], ["0.5"])
 
     def test_solid_fill_recolors_all_and_drops_their_opacity(self):
-        for fill in (RED, {"automatic-gradient": "srgb:1,0,0,1"}):
-            with self.subTest(fill=fill):
-                outline, blue, dot = (e for e, _ in self.compose_svg(self.MIX, fill=fill))
-                self.assertEqual((outline.get("fill"), outline.get("stroke")), ("none", "#ff0000"))
-                self.assertEqual((blue.get("fill"), dot.get("fill")), ("#ff0000", "#ff0000"))
-                self.assertNotIn("opacity", self.text)
+        outline, blue, dot = (e for e, _ in self.compose_svg(self.MIX, fill=RED))
+        self.assertEqual((outline.get("fill"), outline.get("stroke")), ("none", "#ff0000"))
+        self.assertEqual((blue.get("fill"), dot.get("fill")), ("#ff0000", "#ff0000"))
+        self.assertNotIn("opacity", self.text)
+
+    def test_automatic_gradient_lightens_the_top_or_darkens_the_bottom(self):
+        cases = {
+            "srgb:1,0,0,1": ("#ff3d3d", "#ff0000", 1),
+            "srgb:0,0,0,1": ("#3d3d3d", "#000000", 1),
+            "srgb:0.7,0.7,0.7,1": ("#c5c5c5", "#b2b2b2", 1),
+            "srgb:0.8,0.8,0.8,1": ("#cccccc", "#b8b8b8", 1),
+            "srgb:0,1,0,1": ("#00ff00", "#00e600", 1),
+            "srgb:1,0,1,1": ("#ff3dff", "#ff00ff", 1),
+            "srgb:1,1,1,0.5": ("#ffffff", "#e6e6e6", 1),
+        }
+        for color, (top, bottom, opacity) in cases.items():
+            with self.subTest(color=color):
+                element = self.compose_svg(SQUARE, fill={"automatic-gradient": color})[0][0]
+                self.assertEqual(self.stops(element), [(0, top, opacity), (1, bottom, opacity)])
 
     def test_see_through_solid_fades_the_layer_as_a_whole(self):
-        self.compose_svg(self.MIX, fill={"solid": "srgb:1,0,0,0.25"})
-        self.assertEqual([g.get("opacity") for g in self.root.iter(SVG + "g") if g.get("opacity")], ["0.25"])
-        self.assertNotIn("fill-opacity", self.text)
+        for fill in ({"solid": "srgb:1,0,0,0.25"}, {"automatic-gradient": "srgb:1,0,0,0.25"}):
+            with self.subTest(fill=fill):
+                self.compose_svg(self.MIX, fill=fill)
+                self.assertEqual([g.get("opacity") for g in self.root.iter(SVG + "g") if g.get("opacity")], ["0.25"])
+                self.assertNotIn("fill-opacity", self.text)
+                self.assertNotIn("stop-opacity", self.text)
 
     def test_gradient_runs_across_all_the_artwork(self):
         """From the top of what is painted to its bottom, whatever each shape's own transform."""
@@ -268,7 +284,8 @@ class TestTile(FlatIconCase):
         self.assertEqual(self.background("automatic"), (white, white_side))
         self.assertEqual(self.background(None), (white, white_side))
         self.assertEqual(self.background(RED), (["#ff0000"] * 2, ["#8c0000"] * 2))
-        self.assertEqual(self.background({"automatic-gradient": "srgb:1,0,0,1"}), (["#ff2e2e", "#ff0000"], ["#8c0000"] * 2))
+        self.assertEqual(self.background({"automatic-gradient": "srgb:1,0,0,1"}), (["#ff3d3d", "#ff0000"], ["#8c0000"] * 2))
+        self.assertEqual(self.background({"automatic-gradient": "srgb:1,1,1,1"}), (["#ffffff", "#e6e6e6"], ["#7e7e7e"] * 2))
 
     def test_side_follows_the_bottom_of_the_face(self):
         up = {"start": {"x": 0.5, "y": 1}, "stop": {"x": 0.5, "y": 0}}

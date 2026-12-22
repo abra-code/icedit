@@ -85,7 +85,7 @@ icedit linux_info MyApp.icon                                  # the settings, as
 - Icon Composer removes `linux.json` when it saves an icon.
 - A `linux.json` of a newer version, or one that cannot be read, is never written over.
 - Layers have the place, order and visibility they have in Icon Composer, for the square icon in its default appearance. A layer with no fill keeps the artwork's own colors; a solid or gradient fill recolors every shape in it.
-- An automatic gradient is a gradient on the tile (18% lighter at the top) and a plain color on a layer.
+- An automatic gradient has its color at the bottom and is 24% lighter at the top, across the tile or everything the layer paints. A light color is at the top instead and 10% darker at the bottom, as in Icon Composer.
 - Artwork outside the tile is cut off.
 - Glass, shadow, blur and translucency are not drawn: they are the look of Apple's systems.
 - Whatever else cannot be drawn is named on stderr, one line each, starting with `Warning: `, for example a blend mode or an SVG feature. A failure prints a line starting with `Error: ` and exits with a nonzero status.
