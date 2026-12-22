@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
 <!--
   Circular app icon background, for icons that should stand apart from regular app tiles (in the
   style of Apple Watch app icons), on Linux and anywhere else drawn without Icon Composer.
@@ -40,12 +41,14 @@
   - No clipPath; no CSS style sheets or "style" attributes beyond what SVG Tiny allows; no
     external references (href to files) or embedded bitmaps where a vector will do.
   - Check a new icon in Plasma (or with Qt's QSvgRenderer), not only in a browser or librsvg.
+  - Keep the svg start tag right after the XML declaration, and comments like this one inside the
+    svg element, never before it: GNOME Shell and GNOME Files load icons with gdk-pixbuf, which
+    recognizes an SVG by the start of the file (see rounded-tile.svg).
 
   Colors: the face is filled by the "face-fill" gradient, top to bottom (x1/y1 to x2/y2, in the
   circle's own 0..1 bounding box); give both stops the same color for a flat face. The side is
   "side-fill", usually the face's bottom color, darker.
 -->
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
     <linearGradient id="face-fill" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#4b4b52"/>
