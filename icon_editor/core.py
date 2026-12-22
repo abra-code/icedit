@@ -14,6 +14,8 @@ import tempfile
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from icon_editor.bitmap import Bitmap
+
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(__name__)
 
@@ -291,10 +293,22 @@ def _format_rgb(r: float, g: float, b: float, a: float = 1.0) -> str:
     return f"extended-srgb:{r:.5f},{g:.5f},{b:.5f},{a:.5f}"
 
 
-def resolve_color(color_str: str) -> str:
-    """Resolve color to valid format for Icon Composer."""
+def _unknown_color(message: str, color_str: str, strict: bool) -> str:
+    if strict:
+        raise ValueError(message % color_str)
+    logger.warning(message + ", defaulting to black.", color_str)
+    return _format_rgb(0, 0, 0)
+
+
+def resolve_color(color_str: str, strict: bool = False) -> str:
+    """Resolve color to valid format for Icon Composer. A color that is not
+    known becomes black, or with strict raises ValueError."""
     original = color_str
     color_str = color_str.strip().lower()
+    if strict and color_str.startswith("#") and not re.fullmatch(
+        r"#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})", color_str
+    ):
+        return _unknown_color("Invalid color format '%s'", color_str, strict)
 
     if any(color_str.startswith(p) for p in ("extended-srgb:", "extended-gray:", "display-p3:", "srgb:")):
         return color_str
@@ -311,20 +325,17 @@ def resolve_color(color_str: str) -> str:
     if prefix == "web":
         if color_str in WEB_COLORS:
             return _format_rgb(*_parse_extended_srgb(WEB_COLORS[color_str]))
-        logger.warning("Web color '%s' not found, defaulting to black.", color_str)
-        return _format_rgb(0, 0, 0)
+        return _unknown_color("Web color '%s' not found", color_str, strict)
 
     if prefix == "apple":
         if color_str in APPLE_COLORS:
             return _format_rgb(*_parse_extended_srgb(APPLE_COLORS[color_str]))
-        logger.warning("Apple color '%s' not found, defaulting to black.", color_str)
-        return _format_rgb(0, 0, 0)
+        return _unknown_color("Apple color '%s' not found", color_str, strict)
 
     if prefix == "crayons":
         if color_str in CRAYONS_COLORS:
             return _format_rgb(*_parse_extended_srgb(CRAYONS_COLORS[color_str]))
-        logger.warning("Crayons color '%s' not found, defaulting to black.", color_str)
-        return _format_rgb(0, 0, 0)
+        return _unknown_color("Crayons color '%s' not found", color_str, strict)
 
     if color_str in APPLE_COLORS:
         if color_str in WEB_COLORS and APPLE_COLORS[color_str] != WEB_COLORS[color_str]:
@@ -428,8 +439,7 @@ def resolve_color(color_str: str) -> str:
         r, g, b = hsl_to_rgb(h, s, l)
         return _format_rgb(r, g, b, a)
 
-    logger.warning("Invalid color format '%s', defaulting to black.", color_str)
-    return _format_rgb(0, 0, 0)
+    return _unknown_color("Invalid color format '%s'", color_str, strict)
 
 
 def _parse_extended_srgb(values: str) -> Tuple[float, float, float]:
@@ -484,6 +494,36 @@ def _validate_shadow_opacity(opacity: float) -> float:
     if not 0 <= opacity <= 1:
         raise ValueError(f"Shadow opacity must be 0-1, got {opacity}")
     return opacity
+
+
+def write_text_atomically(path: str, text: str) -> None:
+    """Write text to path through a temporary file in the same folder and an atomic
+    rename, so a failure part way leaves the previous file whole, and a symbolic
+    link at path is replaced by a file instead of written through. The old file's
+    mode is kept."""
+    directory, name = os.path.split(path)
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        # A rename would replace a read-only file; writing in place refuses it,
+        # and a locked file should stay locked.
+        if not os.access(path, os.W_OK):
+            raise PermissionError(errno.EACCES, f"{name} is not writable", path)
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 class IconEditor:
@@ -565,7 +605,14 @@ class IconEditor:
 
     @staticmethod
     def _get_image_dimensions(image_path: str) -> Tuple[int, int]:
-        """Return (width, height) of a raster image using sips."""
+        """Return (width, height) of a raster image. PNG and JPEG are read here;
+        other formats need sips, so macOS."""
+        try:
+            with open(image_path, "rb") as f:
+                bitmap = Bitmap(f.read())
+            return (bitmap.width, bitmap.height)
+        except (OSError, ValueError):
+            pass
         try:
             result = subprocess.run(
                 ["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", os.path.abspath(image_path)],
@@ -704,6 +751,10 @@ class IconEditor:
             asset_ext = ".jpg" if src_ext == ".jpeg" else src_ext
         else:
             asset_ext = ".png"
+            if not os.path.exists("/usr/bin/sips"):
+                raise RuntimeError(
+                    f"only PNG and JPEG images can be added here; converting '{src_ext}' files needs macOS"
+                )
 
         if not layer_name:
             base = os.path.splitext(os.path.basename(image_path))[0]
@@ -1130,29 +1181,7 @@ class IconEditor:
             return
         # Serialized first: a NaN or infinity fails here, before anything is touched.
         text = json.dumps(self.icon_data, indent=2, allow_nan=False)
-        directory = os.path.dirname(self.icon_json_path) or "."
-        try:
-            mode = stat.S_IMODE(os.stat(self.icon_json_path).st_mode)
-            # A rename would replace a read-only icon.json; the old in-place
-            # write refused it, and a locked file should stay locked.
-            if not os.access(self.icon_json_path, os.W_OK):
-                raise PermissionError(errno.EACCES, "icon.json is not writable", self.icon_json_path)
-        except FileNotFoundError:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = 0o666 & ~umask
-        fd, tmp_path = tempfile.mkstemp(prefix=".icon.json.", suffix=".tmp", dir=directory)
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(text)
-            os.chmod(tmp_path, mode)
-            os.replace(tmp_path, self.icon_json_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
+        write_text_atomically(self.icon_json_path, text)
 
     def set_supported_platforms(
         self, squares: str, circles: Optional[str] = None

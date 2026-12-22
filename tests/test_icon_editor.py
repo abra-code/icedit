@@ -342,6 +342,7 @@ class TestIconEditor(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             icon.add_image_layer("/nonexistent.png")
 
+    @unittest.skipUnless(os.path.exists("/usr/bin/sips"), "converting images needs macOS")
     def test_add_image_layer_tiff_converts_to_png(self):
         icon_path = os.path.join(self.temp_dir, "test.icon")
         icon = IconEditor.create_new(icon_path, "blue")
