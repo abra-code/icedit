@@ -11,6 +11,7 @@ icedit provides a Python API and CLI for programmatic icon creation and modifica
 - Fill types: none, automatic, solid, auto-gradient, gradient
 - Translucency and shadow controls
 - Icon validation and variant generation for macOS, iOS, watchOS
+- Flat SVG icons for Linux desktops, composed without Icon Composer
 
 ## Command-Line Usage
 
@@ -25,6 +26,12 @@ icedit change_translucency <icon_path> <group_name> <value>
 icedit set_shadow <icon_path> <group_name> <kind> <opacity> [--color <color>]
 icedit validate <icon_path> [--output <dir>]
 icedit variants <icon_path> [--output <dir>]
+icedit compose_linux <icon_path> --output <svg_path>
+icedit linux_templates
+icedit linux_info <icon_path>
+icedit set_linux_template <icon_path> <template_name>
+icedit set_linux_fill <icon_path> <icon|solid|auto-gradient|gradient> [<color1>] [--color2 <color2>] [--start <x,y>] [--stop <x,y>]
+icedit set_linux_side <icon_path> <automatic|solid> [<color>]
 icedit colors
 ```
 
@@ -45,6 +52,46 @@ icedit change_fill icon.icon layer1 solid red
 icedit change_fill icon.icon layer1 auto-gradient blue
 icedit change_fill icon.icon layer1 gradient red --color2 blue
 ```
+
+### Flat Icons for Linux
+
+`compose_linux` writes an icon as one flat SVG: the layers of `icon.json` on a tile from `templates/`. It needs neither Icon Composer nor macOS, and never changes the icon.
+
+```bash
+icedit compose_linux MyApp.icon --output MyApp.svg
+```
+
+The tile is chosen with these settings. They are kept in `linux.json` at the top of the bundle, so `icon.json` stays exactly as Apple defines it:
+
+```bash
+icedit linux_templates                                        # the tiles there are: name, tab, title
+icedit set_linux_template MyApp.icon circle-tile
+icedit set_linux_fill MyApp.icon gradient "#4080ff" --color2 navy --start 0,0 --stop 1,1
+icedit set_linux_fill MyApp.icon icon                         # back to the icon's own background
+icedit set_linux_side MyApp.icon solid "#202020"
+icedit linux_info MyApp.icon                                  # the settings, as JSON
+```
+
+```json
+{
+  "version": 1,
+  "template": "circle-tile",
+  "face-fill": { "linear-gradient": ["srgb:...", "srgb:..."], "orientation": { "start": {"x": 0, "y": 0}, "stop": {"x": 1, "y": 1} } },
+  "side-fill": { "solid": "srgb:..." }
+}
+```
+
+- Without `linux.json` the icon gets the rounded tile in its own background, with a side 45% darker than the bottom of the face. The same holds for each setting left out.
+- Icon Composer removes `linux.json` when it saves an icon.
+- A `linux.json` of a newer version, or one that cannot be read, is never written over.
+- Layers have the place, order and visibility they have in Icon Composer, for the square icon in its default appearance. A layer with no fill keeps the artwork's own colors; a solid or gradient fill recolors every shape in it.
+- An automatic gradient is a gradient on the tile (18% lighter at the top) and a plain color on a layer.
+- Artwork outside the tile is cut off.
+- Glass, shadow, blur and translucency are not drawn: they are the look of Apple's systems.
+- Whatever else cannot be drawn is named on stderr, one line each, starting with `Warning: `, for example a blend mode or an SVG feature. A failure prints a line starting with `Error: ` and exits with a nonzero status.
+- Artwork from other tools is converted where it has a plain equivalent: styles and style sheets, `<use>`, symbols, nested `<svg>`, and clipping of filled shapes by a convex shape. Text stays text, in the fonts of the system that shows it. Filters, patterns, markers and other masks are reported.
+- PNG and JPEG layers are embedded without their metadata, turned as their Exif data says. A bitmap that adds much to the icon's size is noted; one over 7 MB is left out, since the desktops' SVG readers refuse such a file.
+- The output keeps to SVG 1.2 Tiny and plain groups, so that GNOME, KDE Plasma and other desktops draw it alike. Nothing is copied through from a layer's SVG unread: links, scripts and unknown elements never reach the icon.
 
 ## Color Specification
 

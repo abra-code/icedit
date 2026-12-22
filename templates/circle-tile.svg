@@ -22,9 +22,11 @@
   fills that bundle's 1024 artboard (on watchOS the artboard is the circle's bounding square too).
   Placed here it needs the artboard mapped onto that square:
   transform="translate(40, 24) scale(0.921875)" on a group holding it. Within the artboard, a layer
-  SVG is a 768 x 768 box centered on the artboard, scaled by the layer's "scale" about the
-  artboard's center and moved by its "translation-in-points":
-  translate(512 + tx, 512 + ty) scale(s) translate(-384, -384).
+  is centered, scaled by its "scale" about the artboard's center and moved by its
+  "translation-in-points". For a layer w wide and h high:
+  translate(512 + tx, 512 + ty) scale(s) translate(-w/2, -h/2).
+  An SVG layer is as large as its own width and height (its viewBox, when it does not give both), and
+  a bitmap as its pixels; see rounded-tile.svg. "icedit compose_linux" does all this.
 
   Put glyph layers in the "layers" group, which already maps the artboard onto the face's square.
   A circle leaves less room in its corners than a rounded square: keep artwork inside the circle
@@ -35,8 +37,8 @@
   rounded-tile.svg for why: KDE Plasma draws app icons with Qt's SVG renderer, which draws no nested
   <svg> element and no <clipPath>). So:
   - Do not paste a layer SVG in as a nested <svg>. Put its contents in a group whose transform does
-    what the nested viewport did: for a 768 x 768 viewport and the layer's viewBox "x y w h",
-    s = min(768 / w, 768 / h), transform="translate((768 - w*s)/2 - x*s, (768 - h*s)/2 - y*s) scale(s)",
+    what the nested viewport did: for a layer W wide and H high with the viewBox "x y w h",
+    s = min(W / w, H / h), transform="translate((W - w*s)/2 - x*s, (H - h*s)/2 - y*s) scale(s)",
     inside the layer's own placement group.
   - No clipPath; no CSS style sheets or "style" attributes beyond what SVG Tiny allows; no
     external references (href to files) or embedded bitmaps where a vector will do.
