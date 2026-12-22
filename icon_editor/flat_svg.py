@@ -395,6 +395,10 @@ class LayerComposer:
             warn(f"not drawn: a bitmap of {max(sizes) / 1e6:.1f} MB is too large for the SVG readers of Linux desktops "
                  f"(at most {artwork.MAX_BITMAP_BYTES / 1e6:.0f} MB)")
             return []
+        if sum(sizes) > artwork.MAX_LAYER_BITMAP_BYTES:
+            warn(f"not drawn: its bitmaps are {sum(sizes) / (1024 * 1024):.1f} MB together, counting each time one is drawn "
+                 f"(at most {artwork.MAX_LAYER_BITMAP_BYTES // (1024 * 1024)} MB)")
+            return []
         if sum(sizes) > artwork.LARGE_BITMAP_BYTES:
             warn(f"its bitmap adds {round(sum(sizes) * 4 / 3 / 1024)} KB to the icon")
         return items

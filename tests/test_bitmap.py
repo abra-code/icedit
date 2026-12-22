@@ -12,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flat_icon_case import RED, SVG, FlatIconCase
+from icon_editor import bitmap as bitmap_module
 from icon_editor import svg_artwork
 from icon_editor.bitmap import Bitmap, BitmapError
 from icon_editor.core import IconEditor
@@ -64,6 +65,19 @@ def png(width, height, color_type, depth, pixel, interlaced=False, extra=(), fil
 
 def alpha_of(x, y):
     return (x * 37 + y * 91) % 256
+
+
+def segment(marker, body):
+    return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
+
+
+def jpeg(notes=(), scans=(b"\x12\xff\x00\x34\xff\xd0\x56",), between=b"", end=b"\xff\xd9"):
+    """A JPEG in structure only, 7 wide and 5 high: what stands for its picture is not one."""
+    parts = [b"\xff\xd8", segment(0xE0, b"JFIF\0\1\1\0\0\1\0\1\0\0"), *notes,
+             segment(0xDB, bytes(65)), segment(0xC2, struct.pack(">BHHB", 8, 5, 7, 1) + b"\1\x11\0")]
+    for i, scan in enumerate(scans):
+        parts += [between if i else b"", segment(0xC4, bytes(17)), segment(0xDA, b"\1\1\0\0\x3f\0"), scan]
+    return b"".join(parts) + end
 
 
 class TestReading(unittest.TestCase):
@@ -128,6 +142,79 @@ class TestReading(unittest.TestCase):
                            ("no size", png(0, 0, 6, 8, lambda x, y: ())), ("gif", b"GIF89a"), ("nothing", b"")):
             with self.subTest(name=name), self.assertRaises(BitmapError):
                 Bitmap(data)
+
+    def test_header_that_no_viewer_takes(self):
+        good = png(3, 3, 6, 8, lambda x, y: (1, 2, 3, 4))
+        self.assertEqual(Bitmap(good).width, 3)
+        large = chunk(b"IHDR", struct.pack(">IIBBBBB", 4000, 4000, 8, 6, 0, 0, 0))
+        for name, data in (("a second header", good[:33] + large + good[33:]),
+                           ("a header after the pixels", good[:-12] + large + good[-12:]),
+                           ("compression", good[:33].replace(b"\x08\x06\0\0\0", b"\x08\x06\1\0\0") + good[33:]),
+                           ("filter", good[:33].replace(b"\x08\x06\0\0\0", b"\x08\x06\0\1\0") + good[33:]),
+                           ("interlacing", good[:33].replace(b"\x08\x06\0\0\0", b"\x08\x06\0\0\2") + good[33:]),
+                           ("width", good[:16] + struct.pack(">I", 2 ** 31) + good[20:])):
+            with self.subTest(name=name), self.assertRaises(BitmapError):
+                Bitmap(data)
+
+    def test_limit_counts_the_bytes_read_of_each_pixel(self):
+        key = [(b"tRNS", bytes(6))]
+        with mock.patch.object(bitmap_module, "MAX_PIXELS", 300):
+            self.assertIsNotNone(Bitmap(png(30, 10, 6, 16, lambda x, y: (1, 2, 3, 4))).alpha(), "one byte of each pixel")
+            self.assertIsNotNone(Bitmap(png(10, 10, 2, 8, lambda x, y: (0, 0, x), extra=key)).alpha(), "three bytes")
+            for name, data in (("rgba", png(31, 10, 6, 8, lambda x, y: (1, 2, 3, 4))),
+                               ("color key", png(11, 10, 2, 8, lambda x, y: (0, 0, x), extra=key)),
+                               ("color key 16", png(10, 6, 2, 16, lambda x, y: (0, 0, x), extra=key)),
+                               ("gray key 16", png(16, 10, 0, 16, lambda x, y: (x,), extra=[(b"tRNS", bytes(2))]))):
+                with self.subTest(name=name), self.assertRaisesRegex(BitmapError, "too large"):
+                    Bitmap(data).alpha()
+
+    def test_jpeg_keeps_only_what_draws_the_picture(self):
+        profile = segment(0xE2, b"ICC_PROFILE\0\1\1colors")
+        adobe = segment(0xEE, b"Adobe\0\x64\0\0\0\0\1")
+        notes = [segment(0xE0, b"JFXX\0\x13private thumbnail"), profile, segment(0xE2, b"MPF\0private index"),
+                 segment(0xE1, b"http://ns.adobe.com/xap/1.0/\0private"), adobe, segment(0xEE, b"private"),
+                 segment(0xED, b"Photoshop 3.0\0private"), segment(0xFE, b"private comment")]
+        plain = jpeg([profile, adobe])
+        self.assertEqual(Bitmap(plain).data, plain)
+        self.assertEqual((Bitmap(plain).width, Bitmap(plain).height), (7, 5))
+        for name, data in (("notes", jpeg(notes)), ("a film after the picture", jpeg(notes) + b"private film \xff\xd8\xff\xd9"),
+                           ("filling", jpeg(notes).replace(profile, b"\xff\xff\xff" + profile))):
+            with self.subTest(name=name):
+                self.assertEqual(Bitmap(data).data, plain)
+        with self.subTest(name="notes between the parts of the picture"):
+            two = jpeg([profile, adobe], scans=(b"\x12\xff\x00", b"\x34\xff\xd7\xff\xff\x00"))
+            self.assertEqual(Bitmap(jpeg(notes, scans=(b"\x12\xff\x00", b"\x34\xff\xd7\xff\xff\x00"),
+                                         between=segment(0xFE, b"private")) + b"private").data, two)
+        with self.subTest(name="thumbnail in JFIF"):
+            thumbnail = b"\xff\xd8" + segment(0xE0, b"JFIF\0\1\1\0\0\1\0\1\1\1private") + plain[20:]
+            self.assertEqual(Bitmap(thumbnail).data, plain)
+        with self.subTest(name="cut short"):
+            for cut in (jpeg(end=b""), jpeg(scans=(b"\x12", b"\x34"), end=b"")[:-3], jpeg(end=b"\xff")):
+                self.assertEqual(Bitmap(cut).data, cut, "kept as far as it goes")
+
+    def test_numbers_out_of_range(self):
+        bitmap = Bitmap(png(4, 4, 6, 8, lambda x, y: (1, 2, 3, 99)))
+        stops = ((0.0, (1.0, 0.0, 0.0, 1.0)), (1.0, (0.0, 0.0, 1.0, 1.0)))
+        far = (float("inf"), float("-inf"), float("nan"), 1.7e308, -1.7e308)
+        for value in far:
+            with self.subTest(value=value):
+                for polygon in ([(0, 0), (value, 0), (2, 9)], [(0, 0), (9, value), (0, 9)], [(-value, 0), (value, 2), (0, 9)]):
+                    try:
+                        self.assertIn(bitmap.shows_outside(polygon), (True, False))
+                    except BitmapError:
+                        pass
+                for start, stop in (((0, 0), (value, 0)), ((value, 0), (1, 1)), ((0, value), (0, -value)), ((value, value), (value, value))):
+                    try:
+                        self.assertEqual(bitmap.in_gradient(start, stop, stops).width, 4)
+                    except BitmapError:
+                        pass
+        with self.assertRaises(BitmapError):
+            bitmap.shows_outside([(0, 0), (float("inf"), 0), (2, 9)])
+        with self.assertRaises(BitmapError):
+            bitmap.in_gradient((0, 0), (float("nan"), 0), stops)
+        with self.assertRaises(BitmapError):
+            bitmap.in_color((float("nan"), 0.0, 0.0, 1.0))
+        self.assertEqual(bitmap.in_gradient((0, 0), (1e-200, 0), stops).width, 4)
 
     def test_pixels_that_do_not_fill_the_picture(self):
         header = struct.pack(">IIBBBBB", 4000, 4000, 8, 6, 0, 0, 0)
@@ -219,6 +306,44 @@ class TestLayers(FlatIconCase):
         with mock.patch.object(svg_artwork, "MAX_BITMAP_BYTES", 50):
             self.assertEqual(self.bitmap_layer(self.glyph()), [])
         self.assertIn("too large", self.warnings[0])
+
+    def test_gradient_whose_ends_are_too_close_to_tell_apart(self):
+        fill = {"linear-gradient": ["srgb:1,0,0,1", "srgb:0,0,1,1"],
+                "orientation": {"start": {"x": 0, "y": 0}, "stop": {"x": 1e-200, "y": 0}}}
+        element = self.bitmap_layer(self.glyph(), fill=fill)[0][0]
+        self.assertIn(b"PLTE" + b"\0\0\xff" * 256, self.embedded(element)[1].data, "the last color")
+
+    def test_bitmap_drawn_many_times_is_read_once(self):
+        data = "data:image/png;base64," + base64.b64encode(self.glyph()).decode()
+        body = f'<defs><image id="i" xlink:href=" {data}"/></defs>' + '<use xlink:href="#i"/>' * 5
+        with mock.patch.object(svg_artwork, "Bitmap", side_effect=Bitmap) as read:
+            self.assertEqual(len(self.compose_svg(body)), 5)
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(self.warnings, [])
+        broken = body.replace(data, "data:image/png;base64,AAAA")
+        with mock.patch.object(svg_artwork, "Bitmap", side_effect=Bitmap) as read:
+            self.assertEqual(self.compose_svg(broken), [])
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(len(self.warnings), 1)
+
+    def test_limits_on_a_bitmap_drawn_many_times(self):
+        data = "data:image/png;base64," + base64.b64encode(self.glyph()).decode()
+        body = f'<defs><image id="i" xlink:href="{data}"/></defs>' + '<use xlink:href="#i"/>' * 5
+        with mock.patch.object(svg_artwork, "MAX_SEE_THROUGH_PIXELS", 3 * 40 * 20):
+            self.assertEqual(len(self.compose_svg(body)), 3)
+        self.assertEqual(len(self.warnings), 1)
+        self.assertIn("pixels together", self.warnings[0])
+        opaque = "data:image/png;base64," + base64.b64encode(png(40, 20, 2, 8, lambda x, y: (0, 0, 9))).decode()
+        with mock.patch.object(svg_artwork, "MAX_SEE_THROUGH_PIXELS", 3 * 40 * 20):
+            self.assertEqual(len(self.compose_svg(body.replace(data, opaque))), 5, "its pixels are never read")
+        self.assertEqual(self.warnings, [])
+        with mock.patch.object(svg_artwork, "MAX_SEE_THROUGH_PIXELS", 3 * 40 * 20), mock.patch.object(bitmap_module, "MAX_PIXELS", 40 * 20 - 1):
+            self.assertEqual(len(self.compose_svg(body)), 5, "too large to read, so its pixels are never read either")
+        self.assertEqual(self.warnings, [])
+        with mock.patch.object(svg_artwork, "MAX_LAYER_BITMAP_BYTES", 4 * len(self.glyph())):
+            self.assertEqual(self.compose_svg(body), [])
+            self.assertIn("MB together", self.warnings[0])
+            self.assertEqual(len(self.compose_svg(body.replace('<use xlink:href="#i"/>' * 5, '<use xlink:href="#i"/>' * 4))), 4)
 
     def test_other_formats_are_reported(self):
         self.assertEqual(self.bitmap_layer(b"II*\0" + bytes(50), "a.tiff"), [])
