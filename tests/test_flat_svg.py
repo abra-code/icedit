@@ -5,14 +5,17 @@ Icon Composer's own renderer."""
 import glob
 import os
 import stat
+import struct
 import subprocess
 import sys
 import time
 import unittest
+import unittest.mock
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flat_icon_case import RED, SQUARE, SVG, FlatIconCase, flat_svg, svg, svg_geometry
-from icon_editor import flat_color
+from icon_editor import flat_color, svg_artwork
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "tests", "IconExamples")
@@ -182,14 +185,14 @@ class TestPaint(FlatIconCase):
     def test_no_fill_keeps_own_colors(self):
         for fill in ({}, {"fill": "none"}, {"fill": "automatic"}):
             with self.subTest(fill=fill):
-                outline, blue, dot = (e for e, _ in self.compose_svg(self.MIX, **fill))
+                outline, blue, dot = (e for e, _ in self.compose_svg(self.MIX, glass=False, **fill))
                 self.assertEqual((outline.get("fill"), outline.get("stroke")), ("none", "#00ff00"))
                 self.assertEqual((blue.get("fill"), blue.get("fill-opacity")), ("#0000ff", "0.5"))
                 self.assertEqual(dot.get("fill"), "#000000")
                 self.assertEqual([g.get("opacity") for g in self.root.iter(SVG + "g") if g.get("opacity")], ["0.5"])
 
     def test_solid_fill_recolors_all_and_drops_their_opacity(self):
-        outline, blue, dot = (e for e, _ in self.compose_svg(self.MIX, fill=RED))
+        outline, blue, dot = (e for e, _ in self.compose_svg(self.MIX, fill=RED, glass=False))
         self.assertEqual((outline.get("fill"), outline.get("stroke")), ("none", "#ff0000"))
         self.assertEqual((blue.get("fill"), dot.get("fill")), ("#ff0000", "#ff0000"))
         self.assertNotIn("opacity", self.text)
@@ -212,7 +215,7 @@ class TestPaint(FlatIconCase):
     def test_see_through_solid_fades_the_layer_as_a_whole(self):
         for fill in ({"solid": "srgb:1,0,0,0.25"}, {"automatic-gradient": "srgb:1,0,0,0.25"}):
             with self.subTest(fill=fill):
-                self.compose_svg(self.MIX, fill=fill)
+                self.compose_svg(self.MIX, fill=fill, glass=False)
                 self.assertEqual([g.get("opacity") for g in self.root.iter(SVG + "g") if g.get("opacity")], ["0.25"])
                 self.assertNotIn("fill-opacity", self.text)
                 self.assertNotIn("stop-opacity", self.text)
@@ -267,6 +270,123 @@ class TestPaint(FlatIconCase):
                         groups=[{"opacity": 0.5, "layers": [{"image-name": "a.svg", "opacity": 0.25}]}])
         self.compose()
         self.assertEqual((self.ids["group-1"].get("opacity"), self.ids["layer-1"].get("opacity")), ("0.5", "0.25"))
+
+
+class TestTranslucency(FlatIconCase):
+    """The expected opacities are those of ictool's own renderings."""
+
+    TOP = '<rect x="312" y="150" width="400" height="250"/>'
+    BOTTOM = '<rect x="312" y="600" width="400" height="250"/>'
+    CANVAS = 'width="1024" height="1024"'
+
+    def compose_group(self, *layers, **group):
+        """Composes a group of (body, layer keys), frontmost first."""
+        self.write_icon(None, {f"{i}.svg": svg(body, self.CANVAS) for i, (body, _) in enumerate(layers)}, groups=[
+            {**group, "layers": [{"image-name": f"{i}.svg", **keys} for i, (_, keys) in enumerate(layers)]}])
+        self.compose()
+
+    def opacity(self, y):
+        """The group's opacity at a height on the artboard, from its mask."""
+        group = self.ids["group-1"]
+        if group.get("mask") is None:
+            return 1.0
+        self.assertEqual(group.get("mask"), "url(#fade-1)")
+        rect, = self.ids["fade-1"]
+        gradient = self.ids[rect.get("fill")[5:-1]]
+        matrix = svg_geometry.parse_transform(group.get("transform"))
+        top, bottom = (matrix[3] * float(gradient.get(key)) + matrix[5] for key in ("y1", "y2"))
+        part = min(max((y - top) / (bottom - top), 0), 1)
+        stops = [(float(s.get("offset")), float(s.get("stop-opacity"))) for s in gradient]
+        for (a, low), (b, high) in zip(stops, stops[1:]):
+            if part <= b:
+                return low + (high - low) * (part - a) / (b - a)
+
+    def assert_opacities(self, expected):
+        for y, opacity in expected.items():
+            self.assertAlmostEqual(self.opacity(y), opacity, delta=0.015, msg=f"at {y}")
+
+    def test_amount(self):
+        body = '<rect x="312" y="212" width="400" height="600"/>'
+        for value, expected in (
+            (None, {216: 1, 504: 0.94, 600: 0.90, 792: 0.80}),
+            ({"enabled": True, "value": 0.2}, {504: 0.97, 792: 0.90}),
+            ({"enabled": True, "value": 0.5}, {344: 0.96, 504: 0.85, 632: 0.72, 792: 0.53}),
+            ({"enabled": True, "value": 0.8}, {504: 0.67, 632: 0.42, 792: 0.13}),
+            ({"enabled": True, "value": 1}, {512: 0.5, 812: 0}),
+            ({"enabled": True, "value": 0}, {812: 1}), ({"enabled": False, "value": 0.5}, {812: 1}),
+        ):
+            with self.subTest(value=value):
+                self.compose_group((body, {}), **({} if value is None else {"translucency": value}))
+                self.assert_opacities(expected)
+                self.assertEqual(self.warnings, [])
+
+    def test_height_is_that_of_the_glass_layers(self):
+        half = {"enabled": True, "value": 0.5}
+        alone = {152: 1, 280: 0.83, 376: 0.57}
+        both = {152: 1, 376: 0.93, 600: 0.76, 728: 0.64, 824: 0.53}
+        flat = {"glass": False}
+        for name, layers, group, expected in (
+            ("one", [(self.TOP, {})], {}, alone),
+            ("two shapes", [(self.TOP + self.BOTTOM, {})], {}, both),
+            ("two layers", [(self.TOP, {}), (self.BOTTOM, {})], {}, both),
+            ("a hidden layer", [(self.TOP, {}), (self.BOTTOM, {"hidden": True})], {}, alone),
+            ("nothing painted", [(self.TOP + self.BOTTOM.replace("/>", ' fill="none"/>'), {})], {}, alone),
+            ("flat below glass", [(self.TOP, {}), (self.BOTTOM, flat)], {}, {**alone, 600: 0.5, 824: 0.5}),
+            ("flat above glass", [(self.TOP, flat), (self.BOTTOM, {})], {}, {376: 1, 696: 0.90, 824: 0.58}),
+            ("only flat", [(self.TOP, flat)], {}, {400: 1}),
+            ("a moved group", [(self.TOP, {})], {"position": place(1.2, 0, 200)}, {280: 1, 440: 0.82, 568: 0.52}),
+            ("past the artboard", [(self.BOTTOM, {"position": place(1, 0, 300)})], {}, {920: 0.97, 1024: 0.5}),
+        ):
+            with self.subTest(name=name):
+                self.compose_group(*layers, translucency=half, **group)
+                self.assert_opacities(expected)
+
+    def test_bitmap_counts_whole(self):
+        """With its clear border, unlike a drawing."""
+        rows = b"".join(b"\0" + (b"\0\xff" if 10 <= y < 20 else b"\0\0") * 100 for y in range(100))
+        png = b"\x89PNG\r\n\x1a\n" + b"".join(
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+            for kind, data in ((b"IHDR", struct.pack(">IIBBBBB", 100, 100, 8, 4, 0, 0, 0)),
+                               (b"IDAT", zlib.compress(rows)), (b"IEND", b"")))
+        for fill in ("none", RED):
+            with self.subTest(fill=fill):
+                self.write_icon(None, {"a.png": png}, groups=[
+                    {"translucency": {"enabled": True, "value": 1}, "layers": [{"image-name": "a.png", "fill": fill}]}])
+                self.compose()
+                self.assertEqual(self.warnings, [])
+                self.assert_opacities({462: 1, 512: 0.5, 562: 0})
+
+    def test_mask_covers_the_artboard(self):
+        self.compose_group((self.TOP, {}), position=place(0.5, 100, -50))
+        matrix = svg_geometry.parse_transform(self.ids["group-1"].get("transform"))
+        for element in (self.ids["fade-1"], self.ids["fade-1"][0]):
+            x, y, width, height = (float(element.get(k)) for k in ("x", "y", "width", "height"))
+            corners = [svg_geometry.apply(matrix, p) for p in ((x, y), (x + width, y + height))]
+            self.assertEqual([tuple(round(v, 3) for v in p) for p in corners], [(-64, -64), (1088, 1088)])
+
+    def test_group_is_faded_as_a_whole(self):
+        """macOS fades overlapping shapes one by one in a group that is not see-through."""
+        self.compose_group((self.TOP, {}))
+        self.assertEqual(self.ids["group-1"].get("opacity"), "0.999")
+        self.compose_group((self.TOP, {}), opacity=0.5)
+        self.assertEqual(self.ids["group-1"].get("opacity"), "0.5")
+
+    def test_value_that_is_not_understood(self):
+        for value in (5, [], {}, {"enabled": True}, {"enabled": "yes", "value": 1}, {"enabled": True, "value": "1"}):
+            with self.subTest(value=value):
+                self.compose_group((self.TOP, {}), translucency=value)
+                self.assertEqual(self.warnings, [
+                    "group 1: its translucency is not understood; it is drawn as if the group had none set"])
+                self.assert_opacities({400: 0.784})
+
+    def test_masks_count_toward_the_size_of_the_layers(self):
+        layer = [{"image-name": "a.svg"}]
+        self.write_icon(None, {"a.svg": svg(SQUARE)}, groups=[{"layers": layer}] * 20)
+        self.compose()
+        self.assertEqual(len(self.drawn()), 20)
+        with unittest.mock.patch.object(svg_artwork, "MAX_LAYERS_BYTES", 5000):
+            self.compose()
+        self.assertLess(len(self.drawn()), 5)
 
 
 class TestTile(FlatIconCase):

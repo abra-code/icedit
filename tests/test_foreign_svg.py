@@ -67,7 +67,7 @@ class TestStyles(FlatIconCase):
         body = ('<g style="fill:#000001;color:#000002;opacity:.5"><rect width="9" height="9"/>'
                 '<rect width="9" height="9" style="fill:currentColor"/><rect width="9" height="9" fill="inherit"/>'
                 '<rect width="9" height="9" style="fill:bogus"/></g>')
-        self.assertEqual(self.fills(body), ["#000001", "#000002", "#000001", "#000001"])
+        self.assertEqual(self.fills(body, glass=False), ["#000001", "#000002", "#000001", "#000001"])
         self.assertEqual([g.get("opacity") for g in self.root.iter(SVG + "g") if g.get("opacity")], ["0.5"])
         self.assertIn("bogus", self.warnings[0])
 

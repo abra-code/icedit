@@ -139,6 +139,8 @@ run_test "scale and shift layer" python3 icedit scale_shift "$ICON" circle 0.8 2
 run_test "change fill to solid" python3 icedit change_fill "$ICON" circle solid green
 run_test "change fill to auto-gradient" python3 icedit change_fill "$ICON" circle auto-gradient orange
 run_test "change translucency" python3 icedit change_translucency "$ICON" "" 0.5
+run_test "turn translucency off" python3 icedit change_translucency "$ICON" "" off
+run_test "print the version" python3 icedit --version
 
 # --- Reorder ---
 

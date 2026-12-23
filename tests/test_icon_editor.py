@@ -493,6 +493,18 @@ class TestIconEditor(unittest.TestCase):
         groups = icon.get_groups()
         self.assertEqual(groups[0]["translucency"]["value"], 0.5)
 
+    def test_change_translucency_to_the_ends_and_off(self):
+        """A group without the key fades by 0.3, so neither end nor off may remove it."""
+        icon = IconEditor.create_new(os.path.join(self.temp_dir, "test.icon"), "blue")
+        icon.add_svg_layer(self.svg_path, "circle")
+        for value, expected in (
+            (None, {"enabled": False, "value": 0.5}), (1.0, {"enabled": True, "value": 1.0}),
+            (0.0, {"enabled": True, "value": 0.0}), (0.25, {"enabled": True, "value": 0.25}),
+            (None, {"enabled": False, "value": 0.25}),
+        ):
+            icon.change_translucency(1, value)
+            self.assertEqual(icon.get_groups()[0]["translucency"], expected)
+
     def test_change_translucency_invalid(self):
         icon_path = os.path.join(self.temp_dir, "test.icon")
         icon = IconEditor.create_new(icon_path, "blue")

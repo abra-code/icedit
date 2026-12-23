@@ -368,14 +368,14 @@ class TestLayers(FlatIconCase):
     def test_layers_are_measured_as_written(self):
         # Each level of see-through groups indents the shapes in it further, more than they take themselves
         body = '<g opacity="0.5"><rect width="9" height="9"/>' * 40 + '<rect width="9" height="9"/>' + "</g>" * 40
-        self.assertEqual(len(self.compose_svg(body)), 41)
+        self.assertEqual(len(self.compose_svg(body, glass=False)), 41)
         drawn = len(self.text.encode())
         self.write_icon([])
         self.compose()
         written = drawn - len(self.text.encode())
         for room, count in ((written, 41), (written - 100, 0)):
             with mock.patch.object(svg_artwork, "MAX_LAYERS_BYTES", room):
-                self.assertEqual(len(self.compose_svg(body)), count)
+                self.assertEqual(len(self.compose_svg(body, glass=False)), count)
 
     def test_bitmap_of_too_many_pixels_is_not_passed_on(self):
         self.assertEqual(Bitmap(self.sized(8192, 8192)).width, 8192)
