@@ -90,7 +90,8 @@ icedit linux_info MyApp.icon                                  # the settings, as
 - Glass, shadow, blur and translucency are not drawn: they are the look of Apple's systems.
 - Whatever else cannot be drawn is named on stderr, one line each, starting with `Warning: `, for example a blend mode or an SVG feature. A failure prints a line starting with `Error: ` and exits with a nonzero status.
 - Artwork from other tools is converted where it has a plain equivalent: styles and style sheets, `<use>`, symbols, nested `<svg>`, and clipping of filled shapes by a convex shape. Text stays text, in the fonts of the system that shows it. Filters, patterns, markers and other masks are reported.
-- PNG and JPEG layers are embedded without their metadata, turned as their Exif data says. A bitmap that adds much to the icon's size is noted; one over 7 MB is left out, since the desktops' SVG readers refuse such a file.
+- PNG and JPEG layers are embedded without their metadata, turned as their Exif data says. A bitmap that adds much to the icon's size is noted; one over 7 MB is left out, since the desktops' SVG readers refuse such a file. One wider or higher than 8192 pixels is left out too, as a desktop needs much memory to show it.
+- All layers together take at most 16 MB in the output. A layer that would take them past that is left out, with a warning; a smaller one after it may still fit.
 - The output keeps to SVG 1.2 Tiny and plain groups, so that GNOME, KDE Plasma and other desktops draw it alike. Nothing is copied through from a layer's SVG unread: links, scripts and unknown elements never reach the icon.
 
 ## Color Specification

@@ -11,7 +11,7 @@ import zlib
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from flat_icon_case import RED, SVG, FlatIconCase
+from flat_icon_case import RED, SVG, FlatIconCase, svg
 from icon_editor import bitmap as bitmap_module
 from icon_editor import svg_artwork
 from icon_editor.bitmap import Bitmap, BitmapError
@@ -232,6 +232,11 @@ class TestCoreUse(FlatIconCase):
         with mock.patch.object(subprocess, "run", side_effect=AssertionError("sips was run")):
             self.assertEqual(IconEditor._get_image_dimensions(path), (7, 5))
             self.assertGreater(IconEditor._get_image_dimensions(JPEG)[0], 0)
+            # Too large to draw on a desktop, but its size is still wanted to scale a new layer
+            with open(path, "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 9000, 10, 8, 2, 0, 0, 0))
+                        + chunk(b"IDAT", zlib.compress(b"")) + chunk(b"IEND", b""))
+            self.assertEqual(IconEditor._get_image_dimensions(path), (9000, 10))
 
 
 class TestLayers(FlatIconCase):
@@ -340,10 +345,59 @@ class TestLayers(FlatIconCase):
         with mock.patch.object(svg_artwork, "MAX_SEE_THROUGH_PIXELS", 3 * 40 * 20), mock.patch.object(bitmap_module, "MAX_PIXELS", 40 * 20 - 1):
             self.assertEqual(len(self.compose_svg(body)), 5, "too large to read, so its pixels are never read either")
         self.assertEqual(self.warnings, [])
-        with mock.patch.object(svg_artwork, "MAX_LAYER_BITMAP_BYTES", 4 * len(self.glyph())):
-            self.assertEqual(self.compose_svg(body), [])
-            self.assertIn("MB together", self.warnings[0])
-            self.assertEqual(len(self.compose_svg(body.replace('<use xlink:href="#i"/>' * 5, '<use xlink:href="#i"/>' * 4))), 4)
+        with mock.patch.object(svg_artwork, "MAX_LAYERS_BYTES", 5 * len(data) - 200):
+            with mock.patch.object(svg_artwork.ArtworkWriter, "write", side_effect=AssertionError("written before the check")):
+                self.assertEqual(self.compose_svg(body), [])
+            self.assertIn("the icon's layers take", self.warnings[0])
+
+    def test_layers_that_do_not_fit_together(self):
+        fill = {"linear-gradient": ["srgb:1,0,0,1", "srgb:0,0,1,1"]}
+        square = svg('<rect width="200" height="200"/>')
+        layers = [{"image-name": n, "name": n, "fill": fill} for n in ("c.svg", "b.svg", "a.svg")]
+        assets = {"a.svg": square, "b.svg": svg('<path d="M0 0%s"/>' % (" L9 9 L0 5" * 200)), "c.svg": square}
+        self.write_icon(layers, assets)
+        with mock.patch.object(svg_artwork, "MAX_LAYERS_BYTES", 1500):
+            self.compose()
+        self.assertEqual(len(self.drawn()), 2, "the one that is too much is left out, a small one after it is not")
+        self.assertEqual(len(self.warnings), 1)
+        self.assertIn("layer 'b.svg': not drawn: with it the icon's layers take", self.warnings[0])
+        self.assertEqual(len([i for i in self.ids if i.startswith("layer-") and "gradient" in i]), 2, "nor is its gradient kept")
+        self.compose()
+        self.assertEqual((len(self.drawn()), self.warnings), (3, []))
+
+    def test_layers_are_measured_as_written(self):
+        # Each level of see-through groups indents the shapes in it further, more than they take themselves
+        body = '<g opacity="0.5"><rect width="9" height="9"/>' * 40 + '<rect width="9" height="9"/>' + "</g>" * 40
+        self.assertEqual(len(self.compose_svg(body)), 41)
+        drawn = len(self.text.encode())
+        self.write_icon([])
+        self.compose()
+        written = drawn - len(self.text.encode())
+        for room, count in ((written, 41), (written - 100, 0)):
+            with mock.patch.object(svg_artwork, "MAX_LAYERS_BYTES", room):
+                self.assertEqual(len(self.compose_svg(body)), count)
+
+    def test_bitmap_of_too_many_pixels_is_not_passed_on(self):
+        self.assertEqual(Bitmap(self.sized(8192, 8192)).width, 8192)
+        for width, height in ((8193, 1), (1, 8193), (30000, 30000)):
+            with self.subTest(width=width, height=height):
+                self.assertEqual(self.bitmap_layer(self.sized(width, height)), [])
+                self.assertIn("%d by %d pixels, larger than 8192 by 8192" % (width, height), self.warnings[0])
+        with self.assertRaisesRegex(BitmapError, "larger than"):
+            Bitmap(jpeg().replace(struct.pack(">HH", 5, 7), struct.pack(">HH", 65535, 65535)))
+
+    def sized(self, width, height):
+        """An opaque PNG of a size, without the pixels for it."""
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(b"")) + chunk(b"IEND", b""))
+
+    def test_wrong_checksums_are_put_right(self):
+        good = self.glyph()
+        bad = bytearray(good)
+        bad[29:33] = b"\0\0\0\0"  # of the header
+        bad[-4:] = b"\0\0\0\0"
+        self.assertNotEqual(bytes(bad), good)
+        self.assertEqual(Bitmap(bytes(bad)).data, good)
 
     def test_other_formats_are_reported(self):
         self.assertEqual(self.bitmap_layer(b"II*\0" + bytes(50), "a.tiff"), [])
